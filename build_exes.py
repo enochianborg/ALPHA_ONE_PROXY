@@ -7,10 +7,14 @@ import sys
 MAIN_SCRIPT = "Brigid.py"
 MAIN_EXE_NAME = "Brigid"
 MAIN_NOCONSOLE = True  # Set to False while testing if you need to see console errors
+MAIN_COLLECT_ALL = ["faster_whisper", "ctranslate2"]
+MAIN_HIDDEN_IMPORTS = []  # Add any other missing module names here (without .py)
 
 PROXY_SCRIPT = "ALPHA_ONE_PROXY.py"
 PROXY_EXE_NAME = "ALPHA_ONE_PROXY"
 PROXY_NOCONSOLE = False  # Keeps the console open for proxy logs
+PROXY_COLLECT_ALL = []
+PROXY_HIDDEN_IMPORTS = []
 
 CLEANUP_PYINSTALLER_TEMP = True  # Only removes build/ and *.spec (never .py or media files)
 # ---------------------
@@ -18,7 +22,7 @@ CLEANUP_PYINSTALLER_TEMP = True  # Only removes build/ and *.spec (never .py or 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
-def compile_script(script_name, exe_name, noconsole=False):
+def compile_script(script_name, exe_name, noconsole=False, collect_all=None, hidden_imports=None):
     script_path = os.path.join(BASE_DIR, script_name)
     if not os.path.exists(script_path):
         print(f"[ERROR] Could not find: {script_path}")
@@ -42,6 +46,14 @@ def compile_script(script_name, exe_name, noconsole=False):
 
     if noconsole:
         cmd.append("--noconsole")
+
+    if collect_all:
+        for pkg in collect_all:
+            cmd.extend(["--collect-all", pkg])
+
+    if hidden_imports:
+        for mod in hidden_imports:
+            cmd.extend(["--hidden-import", mod])
 
     cmd.append(script_path)
 
@@ -68,8 +80,20 @@ def cleanup_temp(exe_names):
 
 
 def main():
-    ok_main = compile_script(MAIN_SCRIPT, MAIN_EXE_NAME, noconsole=MAIN_NOCONSOLE)
-    ok_proxy = compile_script(PROXY_SCRIPT, PROXY_EXE_NAME, noconsole=PROXY_NOCONSOLE)
+    ok_main = compile_script(
+        MAIN_SCRIPT,
+        MAIN_EXE_NAME,
+        noconsole=MAIN_NOCONSOLE,
+        collect_all=MAIN_COLLECT_ALL,
+        hidden_imports=MAIN_HIDDEN_IMPORTS,
+    )
+    ok_proxy = compile_script(
+        PROXY_SCRIPT,
+        PROXY_EXE_NAME,
+        noconsole=PROXY_NOCONSOLE,
+        collect_all=PROXY_COLLECT_ALL,
+        hidden_imports=PROXY_HIDDEN_IMPORTS,
+    )
 
     if CLEANUP_PYINSTALLER_TEMP:
         print("\n--- Cleaning up PyInstaller temp artifacts ---")
