@@ -1,0 +1,64 @@
+@echo off
+setlocal enabledelayedexpansion
+
+REM Always work from the folder where this batch file lives
+cd /d "%~dp0"
+
+set "VENV_DIR=venv"
+set "SCRIPT=Brigid.py"
+
+if not exist "%SCRIPT%" (
+    echo [ERROR] Could not find %SCRIPT% in %cd%
+    pause
+    exit /b 1
+)
+
+REM Check for Python
+where python >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] Python is not installed or not in PATH.
+    pause
+    exit /b 1
+)
+
+REM Create venv if it doesn't already exist
+if not exist "%VENV_DIR%\Scripts\activate.bat" (
+    echo [INFO] Creating virtual environment in %VENV_DIR%...
+    python -m venv "%VENV_DIR%"
+    if errorlevel 1 (
+        echo [ERROR] Failed to create virtual environment.
+        pause
+        exit /b 1
+    )
+) else (
+    echo [INFO] Virtual environment already exists.
+)
+
+REM Activate the virtual environment
+echo [INFO] Activating virtual environment...
+call "%VENV_DIR%\Scripts\activate.bat"
+
+REM Upgrade pip and install dependencies
+echo [INFO] Upgrading pip...
+python -m pip install --upgrade pip
+
+if exist "requirements.txt" (
+    echo [INFO] Installing packages from requirements.txt...
+    pip install -r requirements.txt
+) else (
+    echo [INFO] Installing core dependencies for %SCRIPT%...
+    pip install pygame pillow numpy sounddevice librosa
+)
+
+if errorlevel 1 (
+    echo [ERROR] Package installation failed.
+    pause
+    exit /b 1
+)
+
+REM Run the Python script
+echo [INFO] Starting %SCRIPT%...
+python "%SCRIPT%"
+
+echo [INFO] %SCRIPT% exited.
+pause
