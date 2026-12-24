@@ -55,7 +55,7 @@ if exist "requirements.txt" (
     "%VENV_PY%" -m pip install -r requirements.txt
 ) else (
     echo [INFO] Installing core dependencies into venv...
-    "%VENV_PY%" -m pip install pygame pillow numpy sounddevice librosa faster-whisper httpx fastapi uvicorn requests
+    "%VENV_PY%" -m pip install pygame pillow numpy sounddevice librosa faster-whisper httpx fastapi uvicorn requests websockets
 )
 
 if errorlevel 1 (
@@ -65,7 +65,7 @@ if errorlevel 1 (
 )
 
 REM Verify imports inside the venv before launching windows
-"%VENV_PY%" -c "import httpx, faster_whisper, pygame, fastapi, uvicorn, requests; print('[OK] venv imports verified')"
+"%VENV_PY%" -c "import httpx, faster_whisper, pygame, fastapi, uvicorn, requests, websockets; print('[OK] venv imports verified')"
 if errorlevel 1 (
     echo [ERROR] Dependency verification failed inside %VENV_DIR%.
     pause
