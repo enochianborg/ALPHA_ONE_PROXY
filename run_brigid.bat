@@ -5,6 +5,7 @@ REM Always work from the folder where this batch file lives
 cd /d "%~dp0"
 
 set "VENV_DIR=venv"
+set "VENV_PY=%~dp0%VENV_DIR%\Scripts\python.exe"
 set "PROXY_SCRIPT=ALPHA_ONE_PROXY.py"
 set "SCRIPT=Brigid.py"
 
@@ -45,20 +46,28 @@ REM Activate the virtual environment
 echo [INFO] Activating virtual environment...
 call "%VENV_DIR%\Scripts\activate.bat"
 
-REM Upgrade pip and install dependencies
-echo [INFO] Upgrading pip...
-python -m pip install --upgrade pip
+REM Always install/sync dependencies into the venv (even if venv already existed)
+echo [INFO] Upgrading pip in venv...
+"%VENV_PY%" -m pip install --upgrade pip
 
 if exist "requirements.txt" (
-    echo [INFO] Installing packages from requirements.txt...
-    pip install -r requirements.txt
+    echo [INFO] Installing packages from requirements.txt into venv...
+    "%VENV_PY%" -m pip install -r requirements.txt
 ) else (
-    echo [INFO] Installing core dependencies for %SCRIPT%...
-    pip install pygame pillow numpy sounddevice librosa
+    echo [INFO] Installing core dependencies into venv...
+    "%VENV_PY%" -m pip install pygame pillow numpy sounddevice librosa faster-whisper httpx fastapi uvicorn requests
 )
 
 if errorlevel 1 (
     echo [ERROR] Package installation failed.
+    pause
+    exit /b 1
+)
+
+REM Verify imports inside the venv before launching windows
+"%VENV_PY%" -c "import httpx, faster_whisper, pygame, fastapi, uvicorn, requests; print('[OK] venv imports verified')"
+if errorlevel 1 (
+    echo [ERROR] Dependency verification failed inside %VENV_DIR%.
     pause
     exit /b 1
 )
