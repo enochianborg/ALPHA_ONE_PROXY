@@ -1,0 +1,11 @@
+# 3x3 Card Pose Map (9 frames, row-major: left-to-right, top-to-bottom)
+# Grid: 3 columns x 3 rows
+01_idle_neutral
+02_idle_soft_smile
+03_listening_attentive
+04_thinking_upward
+05_thinking_skeptical
+06_speaking_open
+07_speaking_emphasis
+08_speaking_warm
+09_idle_reflection

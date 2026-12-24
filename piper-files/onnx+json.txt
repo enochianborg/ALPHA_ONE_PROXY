@@ -1,0 +1,8 @@
+Place all piper .onnx and matching .json files in this directory.
+filenames I used are the following:
+en_US-amy-low.onnx
+en_US-amy-low.onnx.json
+en_US-amy-medium.onnx
+en_US-amy-medium.onnx.json
+
+They are available in many locations with a simple web search.  The files are too large to upload to this repository.

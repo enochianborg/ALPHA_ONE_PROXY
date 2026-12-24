@@ -1,0 +1,73 @@
+# ==============================================================================
+# MASTER POSE MAP - ALL POSSIBLE POSES & FILENAMES FOR PYGAME + PIPER TTS SYNC
+# ==============================================================================
+# Format: <pose_stem>   (parser.py exports <pose_stem>.jpg; character_llm.py loads *.jpg)
+#
+# HOW MANY POSES ARE THE LIMIT?
+# - No hard ceiling: character_llm.py loads every .jpg/.jpeg in the active persona folder.
+# - Practical sweet spots:
+#     * Minimal / Fast:   9 poses  (3x3 grid)  -> ~1-2 MB RAM
+#     * Standard Rich:   24 poses  (6x4 grid)  -> ~4-6 MB RAM
+#     * Full Master:     48 poses  (8x6 grid or two 6x4 sheets) -> ~10-15 MB RAM
+# - Missing optional poses fall back gracefully to the closest base pose in that state.
+# ==============================================================================
+
+# --- 1. IDLE STATE (01-12): Resting, breathing, blinking, micro-movements ---
+01_idle_neutral
+02_idle_soft_smile
+03_idle_blink_half
+04_idle_blink_closed
+05_idle_blink_calm
+06_idle_warm_gaze
+07_idle_attentive_calm
+08_idle_head_tilt_slight_left
+09_idle_head_tilt_slight_right
+10_idle_glance_down_calm
+11_idle_reflection
+12_idle_sigh_exhale
+
+# --- 2. LISTENING STATE (13-22): Mic active / push-to-talk / user typing ---
+13_listening_attentive
+14_listening_head_tilt_left
+15_listening_head_tilt_right
+16_listening_focused
+17_listening_steady
+18_listening_nod_down
+19_listening_nod_up
+20_listening_receptive_smile
+21_listening_surprised_curious
+22_listening_engaged
+
+# --- 3. THINKING STATE (23-32): Waiting on llama-server stream / tool calls ---
+23_thinking_upward
+24_thinking_glance_left
+25_thinking_glance_right
+26_thinking_skeptical
+27_thinking_skeptical_brow
+28_thinking_ponder_tilt
+29_thinking_eyes_closed_focus
+30_thinking_knowing_smirk
+31_thinking_squint_analyze
+32_thinking_eureka_lift
+
+# --- 4. SPEAKING STATE - PIPER TTS AMPLITUDE / RMS SYNC (33-40) ---
+# Driven directly by live Piper audio chunk RMS energy & syllable cadence:
+33_speaking_neutral_pause
+34_speaking_closed_consonant
+35_speaking_subtle_consonant
+36_speaking_soft_low
+37_speaking_open_mid
+38_speaking_open_wide
+39_speaking_round_o
+40_speaking_emphasis
+
+# --- 5. SPEAKING STATE - EMOTION & SENTENCE TONE OVERLAYS (41-48) ---
+# Selected from punctuation/sentiment cues (!, ?, ellipses, conspiratorial/warm):
+41_speaking_warm
+42_speaking_bright_smile
+43_speaking_warm_closing
+44_speaking_serious_intense
+45_speaking_suspicious_lean
+46_speaking_whisper_secret
+47_speaking_question_brow
+48_speaking_amused_chuckle

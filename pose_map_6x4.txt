@@ -1,0 +1,26 @@
+# 6x4 Card Pose Map (24 frames, row-major: left-to-right, top-to-bottom)
+# Grid: 6 columns x 4 rows
+01_idle_neutral
+02_idle_soft_smile
+03_idle_blink_down
+04_idle_blink_calm
+05_idle_warm_gaze
+06_idle_attentive_calm
+07_listening_head_tilt_left
+08_listening_focused
+09_listening_surprised_curious
+10_listening_steady
+11_listening_receptive_smile
+12_listening_engaged
+13_thinking_glance_left
+14_thinking_glance_right
+15_thinking_skeptical_brow
+16_thinking_ponder_tilt
+17_thinking_eyes_closed_focus
+18_thinking_knowing_smirk
+19_speaking_neutral_pause
+20_speaking_open_mid
+21_speaking_round_o
+22_speaking_bright_smile
+23_speaking_subtle_consonant
+24_speaking_warm_closing
