@@ -55,7 +55,7 @@ if exist "requirements.txt" (
     "%VENV_PY%" -m pip install -r requirements.txt
 ) else (
     echo [INFO] Installing core dependencies into venv...
-    "%VENV_PY%" -m pip install pygame pillow numpy sounddevice librosa faster-whisper httpx fastapi uvicorn requests websockets
+    "%VENV_PY%" -m pip install pygame pillow numpy sounddevice librosa faster-whisper httpx fastapi uvicorn requests websockets piper-tts ddgs
 )
 
 if errorlevel 1 (
@@ -64,8 +64,31 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM Ensure ddgs is installed in venv even when requirements.txt omits it
+"%VENV_PY%" -c "from ddgs import DDGS" >nul 2>nul
+if errorlevel 1 (
+    echo [INFO] Installing ddgs into %VENV_DIR%...
+    "%VENV_PY%" -m pip install --upgrade ddgs
+    if errorlevel 1 (
+        echo [ERROR] Failed to install ddgs.
+        pause
+        exit /b 1
+    )
+)
+
+REM Ensure Piper TTS (venv\Scripts\piper.exe) is installed
+if not exist "%VENV_DIR%\Scripts\piper.exe" (
+    echo [INFO] Installing piper-tts to create %VENV_DIR%\Scripts\piper.exe...
+    "%VENV_PY%" -m pip install --upgrade piper-tts
+    if errorlevel 1 (
+        echo [ERROR] Failed to install piper-tts.
+        pause
+        exit /b 1
+    )
+)
+
 REM Verify imports inside the venv before launching windows
-"%VENV_PY%" -c "import httpx, faster_whisper, pygame, fastapi, uvicorn, requests, websockets; print('[OK] venv imports verified')"
+"%VENV_PY%" -c "import httpx, faster_whisper, pygame, fastapi, uvicorn, requests, websockets; from ddgs import DDGS; print('[OK] venv imports verified')"
 if errorlevel 1 (
     echo [ERROR] Dependency verification failed inside %VENV_DIR%.
     pause

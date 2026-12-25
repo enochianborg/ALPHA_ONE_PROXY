@@ -6,7 +6,7 @@ import sys
 # --- CONFIGURATION ---
 MAIN_SCRIPT = "Brigid.py"
 MAIN_EXE_NAME = "Brigid"
-MAIN_NOCONSOLE = True  # Set to False while testing if you need to see console errors
+MAIN_NOCONSOLE = False  # Set to False while testing if you need to see console errors
 MAIN_COLLECT_ALL = ["faster_whisper", "ctranslate2"]
 MAIN_HIDDEN_IMPORTS = []  # Add any other missing module names here (without .py)
 

@@ -27,6 +27,7 @@ Configured with:
 import os
 import re
 import io
+import sys
 import json
 import time
 import wave
@@ -44,6 +45,13 @@ import numpy as np
 from animation import AnimationController
 from phoneme_animation import PhonemeAnimator
 from clipboard_helper import Clipboard
+
+
+def get_app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
 
 # ---------------------------------------------------------------------------
 # User-Editable Configuration Blocks
@@ -70,7 +78,7 @@ AVAILABLE_TOOLS_TEXT = (
     "- generate_image: Generate and save an image through the proxy and display it in the right tile."
 )
 
-LLM_BASE_URL = "http://127.0.0.1:11535"
+LLM_BASE_URL = "http://127.0.0.1:11115"
 LLM_ENDPOINT = "/v1/chat/completions"
 LLM_MODELS_ENDPOINT = "/v1/models"
 LLM_MODEL = "qwen2.5-3b-chat"
@@ -79,7 +87,7 @@ LLM_STREAM = True
 
 # Proxy & Image Generation settings (matches ALPHA_ONE_PROXY.py)
 PROXY_BASE_URL = "http://127.0.0.1:11115"
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = get_app_dir()
 GENERATED_IMAGES_DIR = BASE_DIR / "generated_images"
 PIPER_FILES_DIR = BASE_DIR / "piper-files"
 VOICE_DIR = str(PIPER_FILES_DIR)
@@ -109,8 +117,8 @@ PITCH_MIN_SEMITONES = -12.0
 PITCH_MAX_SEMITONES = 12.0
 PITCH_STEP_SEMITONES = 1.0
 SAVE_LAST_PITCHED_WAV = True
-LAST_PITCHED_WAV_PATH = Path(__file__).resolve().parent / "last_spoken_pitched.wav"
-VOICE_AUDIT_JSON = Path(__file__).resolve().parent / "piper_voice_audit.json"
+LAST_PITCHED_WAV_PATH = BASE_DIR / "last_spoken_pitched.wav"
+VOICE_AUDIT_JSON = BASE_DIR / "piper_voice_audit.json"
 
 # Auto-Listen (Alt+M) conversational VAD settings
 AUTOLISTEN_RMS_THRESHOLD = 0.018
@@ -137,6 +145,16 @@ try:
     _LIBROSA_PITCH_SHIFT = librosa.effects.pitch_shift
 except Exception:
     _LIBROSA_PITCH_SHIFT = None
+
+
+def _dbg(msg):
+    """Append timestamped websurf debug messages next to Brigid.exe / Brigid.py."""
+    try:
+        log_dir = str(get_app_dir())
+        with open(os.path.join(log_dir, "websurf_debug.txt"), "a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
 
 
 def normalize_audio_float32(audio):
@@ -272,6 +290,7 @@ def get_voice_json_sample_rate(voice_name, onnx_path=None, fallback=16000):
                 pass
     return int(fallback)
 
+
 class MCPWebSurfClient:
     """Minimal MCP JSON-RPC client for ALPHA_ONE_PROXY's websurf tool."""
 
@@ -356,6 +375,15 @@ class MCPWebSurfClient:
             pass
         return url
 
+    @staticmethod
+    def _resolve_image_url(url):
+        if not url:
+            return ""
+        u = str(url).strip()
+        if u.startswith("/"):
+            return f"{PROXY_BASE_URL.rstrip('/')}{u}"
+        return u
+
     def websurf(self, query, num_images=4):
         cleaned_query = (query or "").strip()
         if not cleaned_query:
@@ -389,6 +417,8 @@ class MCPWebSurfClient:
                 elif isinstance(item.get("json"), dict):
                     raw_text = json.dumps(item["json"])
 
+        _dbg(f"MCP raw_text preview ({len(raw_text)} chars): {raw_text[:400]}")
+
         snippets = []
         images = []
 
@@ -407,25 +437,53 @@ class MCPWebSurfClient:
                     if title or snippet:
                         snippets.append({"title": title, "snippet": snippet, "url": url})
 
-            for img in (parsed.get("images") or [])[:MCP_MAX_IMAGES]:
+            raw_images = (
+                parsed.get("images")
+                or parsed.get("thumbnails")
+                or parsed.get("media")
+                or []
+            )
+            if not raw_images and isinstance(parsed.get("results"), list):
+                raw_images = [
+                    r for r in parsed["results"]
+                    if isinstance(r, dict) and (r.get("proxy_url") or r.get("thumbnail") or r.get("src"))
+                ]
+            if not raw_images:
+                _dbg(f"No image entries found; top-level JSON keys: {list(parsed.keys())}")
+
+            for img in raw_images[:MCP_MAX_IMAGES]:
                 if isinstance(img, dict):
                     title = re.sub(r"\s+", " ", str(img.get("title") or cleaned_query)).strip()
-                    proxy_url = str(img.get("proxy_url") or "").strip()
-                    direct_url = str(img.get("url") or "").strip()
+                    proxy_url = self._resolve_image_url(img.get("proxy_url") or "")
+                    direct_url = self._resolve_image_url(
+                        img.get("url") or img.get("thumbnail") or img.get("src") or ""
+                    )
+                    unwrapped = self._unwrap_proxy_url(proxy_url or direct_url)
+                    proxied_fallback = (
+                        f"{PROXY_BASE_URL.rstrip('/')}/proxy_image?url={urllib.parse.quote(unwrapped, safe='')}"
+                        if unwrapped.startswith(("http://", "https://"))
+                        else ""
+                    )
                     candidates = []
-                    for u in (proxy_url, self._unwrap_proxy_url(proxy_url or direct_url), direct_url):
+                    for u in (proxy_url, unwrapped, direct_url, proxied_fallback):
                         if u.startswith(("http://", "https://")) and u not in candidates:
                             candidates.append(u)
                     if candidates:
                         images.append({"title": title, "urls": candidates})
+                elif isinstance(img, str):
+                    u = self._resolve_image_url(img)
+                    if u.startswith(("http://", "https://")):
+                        images.append({"title": cleaned_query, "urls": [u]})
         else:
             for alt, url in re.findall(r"!\[([^\]]*)\]\(([^)]+)\)", raw_text):
-                url = url.strip()
+                url = self._resolve_image_url(url)
                 if url.startswith(("http://", "https://")):
                     images.append({"title": alt.strip() or cleaned_query, "urls": [url]})
             cleaned = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", raw_text).strip()
             if cleaned and not cleaned.lstrip().startswith("{"):
                 snippets.append({"title": "WebSurf", "snippet": cleaned[:600], "url": ""})
+
+        _dbg(f"Parsed {len(snippets)} snippets, {len(images)} image entries")
 
         parsed_lines = []
         summary_lines = []
@@ -593,7 +651,7 @@ def sanitize_for_tts(text):
 
 
 def load_persona_prompt():
-    config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+    config_path = str(get_app_dir() / "config.json")
     if os.path.exists(config_path):
         try:
             with open(config_path, "r", encoding="utf-8") as fh:
@@ -614,7 +672,7 @@ def load_persona_prompt():
 
 
 def load_config():
-    config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+    config_path = str(get_app_dir() / "config.json")
     if os.path.exists(config_path):
         try:
             with open(config_path, "r", encoding="utf-8") as fh:
@@ -625,7 +683,7 @@ def load_config():
 
 
 def save_config(config):
-    config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+    config_path = str(get_app_dir() / "config.json")
     try:
         existing = load_config()
         for key, value in config.items():
@@ -883,6 +941,22 @@ class CharacterLLMApp:
         self.mic_scroll_offset = 0
         self.output_scroll_offset = 0
 
+        self.tools_open = True
+        self.tool_selected = None
+        self.tool_input = ""
+        self.tool_cursor = 0
+        self.tool_focus = False
+        self.tool_status = "Select a tool"
+        self.tool_scroll = 0
+        self.tool_items = [
+            ("web_search", "web_search (duck duck go)"),
+            ("web_search_exa", "web_search_exa (mcp 8085)"),
+            ("websurf", "websurf (ddg + images)"),
+            ("WIKI_LOOKUP", "WIKI_LOOKUP (wikipedia)"),
+            ("generate_image", "generate_image (sd 9020)"),
+            ("Explicit", "Explicit (bypass sd 9020)"),
+            ("list_sd_models", "list_sd_models (checkpoints)"),
+        ]
         self.chat_history = []
         self.running = True
         self.display_image = None
@@ -949,11 +1023,13 @@ class CharacterLLMApp:
         content_h = max(200, bottom_content - top_content)
 
         inner_w = w - 40 - 16
-        avatar_w = max(320, int(inner_w * 0.56))
-        tile_w = max(220, inner_w - avatar_w)
-
+        tools_w = max(174, min(224, int(inner_w * 0.22)))
+        tile_w = max(174, int(inner_w * 0.27))
+        avatar_w = inner_w - tools_w - tile_w - 16
         self.avatar_rect = pygame.Rect(20, top_content, avatar_w, content_h)
-        self.image_tile_rect = pygame.Rect(self.avatar_rect.right + 16, top_content, tile_w, content_h)
+        self.tools_rect = pygame.Rect(self.avatar_rect.right + 8, top_content, tools_w, content_h)
+        self.image_tile_rect = pygame.Rect(self.tools_rect.right + 8, top_content, tile_w, content_h)
+        self.tools_header_rect = pygame.Rect(self.tools_rect.x, self.tools_rect.y, tools_w, 30)
 
     def _handle_resize(self, width, height):
         self._recompute_layout(width, height)
@@ -1023,7 +1099,7 @@ class CharacterLLMApp:
 
     def _discover_personas(self):
         folders = []
-        base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), PERSONAS_DIR)
+        base_dir = str(get_app_dir() / PERSONAS_DIR)
         if not os.path.isdir(base_dir):
             base_dir = PERSONAS_DIR
         if not os.path.isdir(base_dir):
@@ -1039,7 +1115,7 @@ class CharacterLLMApp:
         return discover_voices(VOICE_DIR)
 
     def _persona_folder_path(self, persona_name):
-        base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), PERSONAS_DIR)
+        base_dir = str(get_app_dir() / PERSONAS_DIR)
         return os.path.join(base_dir if os.path.isdir(base_dir) else PERSONAS_DIR, persona_name)
 
     def _load_pil_list(self, folder_path, filenames):
@@ -1173,21 +1249,36 @@ class CharacterLLMApp:
         return {"title": title, "pil": resized}
 
     def _fetch_websurf_thumbnails(self, images):
+        _dbg(f"_fetch_websurf_thumbnails called with {len(images)} image entries")
         fetched = []
         for idx, item in enumerate(images[:MCP_MAX_IMAGES], start=1):
             for url in (item.get("urls") or []):
                 try:
-                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=8.0) as resp:
-                        pil_img = Image.open(io.BytesIO(resp.read())).convert("RGB")
+                    _dbg(f"  [{idx}] Downloading: {url}")
+                    req = urllib.request.Request(
+                        url,
+                        headers={
+                            "User-Agent": "Mozilla/5.0",
+                            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=10.0) as resp:
+                        data = resp.read()
+                    pil_img = Image.open(io.BytesIO(data)).convert("RGB")
                     fetched.append(self._make_tile_card(pil_img, item.get("title") or f"Image {idx}"))
+                    _dbg(f"  [{idx}] OK ({len(data)} bytes)")
                     break
-                except Exception:
+                except Exception as exc:
+                    _dbg(f"  [{idx}] FAILED {url}: {type(exc).__name__}: {exc}")
                     continue
         with self._ui_lock:
             self.websurf_tiles = fetched
             self.image_scroll_y = 0
-            self.image_status = f"{len(fetched)} image(s) loaded (scroll tile)" if fetched else "No downloadable images returned"
+            self.image_status = (
+                f"{len(fetched)} image(s) loaded (scroll tile)"
+                if fetched
+                else "No downloadable images returned"
+            )
 
     def _call_proxy_generate_image(self, args):
         payload = {
@@ -1269,6 +1360,220 @@ class CharacterLLMApp:
             self.image_status = f"Generated image loaded ({len(self.websurf_tiles)} tile(s))"
         return True
 
+    def _proxy_tool_request(self, name, args):
+        """Call the existing chat-completions proxy with a forced tool choice.
+
+        Do not mistake a model's conversational refusal for a tool execution.
+        """
+        required = [] if name == "list_sd_models" else (["prompt"] if name in ("generate_image", "Explicit") else ["query"])
+        properties = {"query": {"type": "string"}, "prompt": {"type": "string"}}
+        payload = {
+            "model": LLM_MODEL, "stream": False,
+            "messages": [{"role": "user", "content":
+                "Execute " + name + " now using exactly these arguments: " + json.dumps(args) +
+                ". Return the actual tool result, not a guess or an explanation."}],
+            "tools": [{"type": "function", "function": {
+                "name": name, "description": "Execute " + name + " using the configured proxy dispatch",
+                "parameters": {"type": "object", "properties": properties, "required": required}}}],
+            "tool_choice": {"type": "function", "function": {"name": name}},
+        }
+        request = urllib.request.Request(
+            PROXY_BASE_URL.rstrip("/") + "/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=IMAGE_GEN_TIMEOUT_SECONDS) as response:
+            data = json.loads(response.read().decode("utf-8", errors="replace"))
+        choice = (data.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False, indent=2)
+        tool_calls = message.get("tool_calls") or []
+        # Some proxy implementations return the executed tool result in content.
+        # Others return tool_calls without executing them. Do not report that as success.
+        if tool_calls and not content.strip():
+            raise RuntimeError("Proxy returned tool_calls without a tool result. Check ALPHA_ONE_PROXY.py dispatch.")
+        if not content.strip():
+            raise RuntimeError("Proxy returned an empty response for " + name)
+        if name == "WIKI_LOOKUP" and re.search(
+                r"(?:it appears|i (?:could not|couldn't)|did not find any results|provide more context|not find any results)",
+                content, re.IGNORECASE):
+            raise RuntimeError(
+                "WIKI_LOOKUP returned a conversational no-results message, not a verified Wikipedia extract. "
+                "Check whether ALPHA_ONE_PROXY.py executed run_wiki_lookup and whether its argument key is 'query'. "
+                "Raw proxy response: " + content)
+        return content
+
+    def _wiki_images_from_result(self, content):
+        """Extract thumbnail URL candidates without modifying the returned text."""
+        urls = []
+        def visit(value):
+            if isinstance(value, dict):
+                for k, v in value.items():
+                    if k.lower() in ("thumbnail", "thumbnail_url", "proxy_url", "image", "image_url", "src"):
+                        if isinstance(v, str):
+                            urls.append(v)
+                        elif isinstance(v, dict):
+                            visit(v)
+                    elif isinstance(v, (dict, list)):
+                        visit(v)
+            elif isinstance(value, list):
+                for item in value:
+                    visit(item)
+        try:
+            visit(json.loads(content))
+        except (ValueError, TypeError):
+            pass
+        urls += re.findall(r'(?:https?://[^\s"<>]+|/proxy_image\?[^\s"<>]+)', content)
+        images = []
+        for url in urls:
+            url = url.rstrip('.,);]')
+            if url.startswith('/'):
+                url = PROXY_BASE_URL.rstrip('/') + url
+            if not url.startswith(('http://', 'https://')):
+                continue
+            if not (url.startswith(PROXY_BASE_URL) or re.search(r'\.(?:png|jpg|jpeg|webp)(?:\?|$)', url, re.I) or 'wikimedia.org' in url):
+                continue
+            proxy_url = url if url.startswith(PROXY_BASE_URL) else PROXY_BASE_URL.rstrip('/') + '/proxy_image?url=' + urllib.parse.quote(url, safe='')
+            images.append({'title': 'Wikipedia thumbnail', 'urls': [proxy_url]})
+        return images[:MCP_MAX_IMAGES]
+
+    def _run_selected_tool(self):
+        name = self.tool_selected
+        if not name or self.busy:
+            self.tool_status = 'Busy' if self.busy else 'Select a tool'
+            return
+        value = self.tool_input.strip()
+        if name != 'list_sd_models' and not value:
+            self.tool_status = 'Enter a query or prompt'
+            return
+        self.tool_focus = False
+        self.busy = True
+        self.thinking = True
+        self.current_state = 'thinking'
+        self.tool_status = 'Running ' + name
+        threading.Thread(target=self._tool_worker, args=(name, value), daemon=True).start()
+
+    def _tool_worker(self, name, value):
+        try:
+            if name == 'websurf':
+                reply, parsed = self._execute_websurf_turn(value, load_persona_prompt())
+                content = 'LLM RESPONSE:\n' + reply + '\n\nPARSED MCP WEBSURF:\n' + parsed
+            elif name == 'generate_image':
+                result = self._call_proxy_generate_image({'prompt': value})
+                loaded = self._load_generated_image_into_tile(result, value[:60])
+                content = (result.get('content') or '') + '\nTile loaded: ' + str(loaded)
+            else:
+                args = {} if name == 'list_sd_models' else ({'prompt': value} if name == 'Explicit' else {'query': value})
+                content = self._proxy_tool_request(name, args)
+                if name == 'WIKI_LOOKUP':
+                    images = self._wiki_images_from_result(content)
+                    if images:
+                        self._fetch_websurf_thumbnails(images)
+                elif name == 'Explicit':
+                    match = re.search(r'(/generated_images/[^\s\)\]]+)', content)
+                    if match:
+                        path = match.group(1)
+                        self._load_generated_image_into_tile({'url_path': path, 'filepath': ''}, value[:60])
+            self._set_response_pane_text(name + ':\n' + content)
+            self.chat_history.append({'role': 'assistant', 'content': content})
+            self.tool_status = name + ' complete'
+            # Preserve the complete, untruncated result in the response pane.
+            # Only the spoken copy is bounded to keep very large search payloads
+            # from occupying the voice pipeline indefinitely.
+            spoken = content
+            if name in ('web_search', 'web_search_exa', 'WIKI_LOOKUP', 'websurf'):
+                try:
+                    obj = json.loads(content)
+                    if isinstance(obj, dict):
+                        spoken = str(obj.get('extract') or obj.get('summary') or
+                                     obj.get('text') or obj.get('content') or content)
+                except (ValueError, TypeError):
+                    pass
+            self.thinking = False
+            self._play_tts_reply(spoken[:1600])
+        except Exception as exc:
+            self.tool_status = name + ' failed'
+            self._set_response_pane_text(name + ' ERROR:\n' + str(exc))
+        finally:
+            with self._state_lock:
+                self.thinking = False
+                self.busy = False
+                self.current_state = 'idle'
+
+    def _tool_input_rect(self):
+        return pygame.Rect(self.tools_rect.x + 6, self.tools_rect.y + 34 + 7 * 30 + 5,
+                           self.tools_rect.width - 12, 30)
+
+    def _handle_tool_click(self, pos):
+        if not self.tools_rect.collidepoint(pos):
+            self.tool_focus = False
+            return False
+        if self.tools_header_rect.collidepoint(pos):
+            self.tools_open = not self.tools_open
+            self.tool_focus = False
+            return True
+        if not self.tools_open:
+            return True
+        for i, (name, label) in enumerate(self.tool_items):
+            rect = pygame.Rect(self.tools_rect.x + 4, self.tools_rect.y + 34 + i * 30,
+                               self.tools_rect.width - 8, 28)
+            if rect.collidepoint(pos):
+                self.tool_selected = name if self.tool_selected != name else None
+                self.tool_input = ''
+                self.tool_cursor = 0
+                self.tool_focus = self.tool_selected is not None and name != 'list_sd_models'
+                self.tool_status = name + ' selected' if self.tool_selected else 'Select a tool'
+                if self.tool_selected == 'list_sd_models':
+                    self._run_selected_tool()
+                return True
+        if self.tool_selected and self.tool_selected != 'list_sd_models':
+            field = self._tool_input_rect()
+            run_rect = pygame.Rect(field.x, field.bottom + 5, field.width, 26)
+            if field.collidepoint(pos):
+                self.tool_focus = True
+            elif run_rect.collidepoint(pos):
+                self._run_selected_tool()
+            else:
+                self.tool_focus = False
+        return True
+
+    def _draw_tools(self):
+        rect = self.tools_rect
+        pygame.draw.rect(self.screen, (32, 36, 44), rect, border_radius=5)
+        pygame.draw.rect(self.screen, (95, 110, 132), rect, 1, border_radius=5)
+        pygame.draw.rect(self.screen, (49, 73, 100), self.tools_header_rect, border_radius=4)
+        self.screen.blit(self.small_font.render('TOOLS ' + ('v' if self.tools_open else '>'), True, (240, 248, 255)), (rect.x + 9, rect.y + 8))
+        if not self.tools_open:
+            return
+        mouse = pygame.mouse.get_pos()
+        previous = self.screen.get_clip()
+        self.screen.set_clip(pygame.Rect(rect.x + 2, rect.y + 32, rect.width - 4, rect.height - 35))
+        for i, (name, label) in enumerate(self.tool_items):
+            row = pygame.Rect(rect.x + 4, rect.y + 34 + i * 30, rect.width - 8, 28)
+            bg = (51, 112, 92) if name == self.tool_selected else ((65, 83, 107) if row.collidepoint(mouse) else (42, 47, 59))
+            pygame.draw.rect(self.screen, bg, row, border_radius=3)
+            text = self._fit_text(self.small_font, label, row.width - 12)
+            self.screen.blit(self.small_font.render(text, True, (235, 241, 248)), (row.x + 6, row.y + 7))
+        if self.tool_selected and self.tool_selected != 'list_sd_models':
+            field = self._tool_input_rect()
+            pygame.draw.rect(self.screen, (21, 25, 34), field, border_radius=3)
+            pygame.draw.rect(self.screen, (105, 185, 220) if self.tool_focus else (94, 105, 122), field, 1, border_radius=3)
+            text = self.tool_input or ('Prompt...' if self.tool_selected in ('generate_image', 'Explicit') else 'Query...')
+            visible = text
+            while visible and self.small_font.size(visible)[0] > field.width - 14:
+                visible = visible[1:]
+            self.screen.blit(self.small_font.render(visible, True, (245, 245, 245) if self.tool_input else (142, 150, 165)), (field.x + 6, field.y + 8))
+            run_rect = pygame.Rect(field.x, field.bottom + 5, field.width, 26)
+            pygame.draw.rect(self.screen, (48, 111, 83) if not self.busy else (70, 70, 75), run_rect, border_radius=3)
+            self.screen.blit(self.small_font.render('Run', True, (255, 255, 255)), (run_rect.x + 8, run_rect.y + 5))
+            status_y = run_rect.bottom + 8
+        else:
+            status_y = rect.y + 34 + 7 * 30 + 8
+        if status_y + 16 < rect.bottom:
+            self.screen.blit(self.small_font.render(self._fit_text(self.small_font, self.tool_status, rect.width - 12), True, (153, 203, 174)), (rect.x + 6, status_y))
+        self.screen.set_clip(previous)
+
     def send_text(self, text):
         cleaned = normalize_voice_command(text)
         if not cleaned or self.busy:
@@ -1332,16 +1637,46 @@ class CharacterLLMApp:
         with self._ui_lock:
             self.image_status = "Fetching WebSurf results..."
         try:
+            _dbg(f"=== websurf query: {ws_query!r} ===")
             bundle = self.mcp_websurf.websurf(ws_query, num_images=MCP_MAX_IMAGES)
             summary = bundle.get("summary_text") or "No web snippets returned."
             parsed_mcp_text = bundle.get("parsed_text") or ""
             imgs = bundle.get("images") or []
+            _dbg(f"Bundle returned {len(bundle.get('snippets') or [])} snippets, {len(imgs)} images")
             if imgs:
                 threading.Thread(target=self._fetch_websurf_thumbnails, args=(imgs,), daemon=True).start()
+            else:
+                with self._ui_lock:
+                    self.image_status = "No images returned by WebSurf"
             self._set_response_pane_text(f"LLM RESPONSE:\nSynthesizing response...\n\nPARSED MCP WEBSURF:\n{parsed_mcp_text}")
-            response = self.llm.chat(f"Query: {ws_query}\nFacts:\n{summary[:900]}\nReply in character in 2 short sentences.", system_prompt=system_prompt)
-            return strip_tool_menu_from_reply((response.get("text") or "").strip()), parsed_mcp_text
+            echo_prompt = (
+                f"The user performed a special tool search for websurf (query: {ws_query}) "
+                f"and the results are to be echoed to the user, the results were:\n"
+                f"{parsed_mcp_text[:1200]}\n\n"
+                f"Echo these exact results concisely in 2 short sentences without claiming "
+                f"you lack training or web access."
+            )
+            response = self.llm.chat(echo_prompt, system_prompt=system_prompt)
+            llm_reply = strip_tool_menu_from_reply((response.get("text") or "").strip())
+            lowered = llm_reply.lower()
+            if not llm_reply or any(
+                phrase in lowered
+                for phrase in (
+                    "not trained",
+                    "cannot browse",
+                    "can't browse",
+                    "can't do that",
+                    "cannot do that",
+                    "no access to the internet",
+                    "idk",
+                )
+            ):
+                llm_reply = summary[:400] if summary else f"Websurf completed for {ws_query}."
+            return llm_reply, parsed_mcp_text
         except Exception as ws_exc:
+            _dbg(f"ERROR in _execute_websurf_turn: {type(ws_exc).__name__}: {ws_exc}")
+            with self._ui_lock:
+                self.image_status = f"WebSurf error: {ws_exc}"
             parsed_mcp_text = f"MCP websurf error: {ws_exc}"
             response = self.llm.chat(f"User asked to websurf for: {ws_query}\nError: {ws_exc}", system_prompt=system_prompt)
             return strip_tool_menu_from_reply((response.get("text") or "").strip()), parsed_mcp_text
@@ -1629,7 +1964,28 @@ class CharacterLLMApp:
                     ctrl_held = bool(mods & (pygame.KMOD_CTRL | pygame.KMOD_LCTRL | pygame.KMOD_RCTRL))
                     shift_held = bool(mods & (pygame.KMOD_SHIFT | pygame.KMOD_LSHIFT | pygame.KMOD_RSHIFT))
 
-                    if alt_held and event.key == pygame.K_m:
+                    if self.tool_focus and not alt_held and event.key == pygame.K_ESCAPE:
+                        self.tool_focus = False
+                        self.tool_selected = None
+                    elif self.tool_focus and not alt_held and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        self._run_selected_tool()
+                    elif self.tool_focus and ctrl_held and event.key == pygame.K_v:
+                        pasted = _win32_clipboard_paste() or self.clipboard.paste() or self._clipboard_text
+                        self.tool_input = self.tool_input[:self.tool_cursor] + pasted + self.tool_input[self.tool_cursor:]
+                        self.tool_cursor += len(pasted)
+                    elif self.tool_focus and event.key == pygame.K_BACKSPACE:
+                        if self.tool_cursor:
+                            self.tool_input = self.tool_input[:self.tool_cursor - 1] + self.tool_input[self.tool_cursor:]
+                            self.tool_cursor -= 1
+                    elif self.tool_focus and event.key == pygame.K_LEFT:
+                        self.tool_cursor = max(0, self.tool_cursor - 1)
+                    elif self.tool_focus and event.key == pygame.K_RIGHT:
+                        self.tool_cursor = min(len(self.tool_input), self.tool_cursor + 1)
+                    elif self.tool_focus and not (alt_held or ctrl_held):
+                        if event.unicode and event.unicode.isprintable():
+                            self.tool_input = self.tool_input[:self.tool_cursor] + event.unicode + self.tool_input[self.tool_cursor:]
+                            self.tool_cursor += len(event.unicode)
+                    elif alt_held and event.key == pygame.K_m:
                         self.toggle_autolisten()
                     elif alt_held and event.key == pygame.K_LEFTBRACKET:
                         self._set_voice_pitch(self.voice_pitch_semitones - PITCH_STEP_SEMITONES)
@@ -1754,8 +2110,10 @@ class CharacterLLMApp:
 
                 elif event.type == pygame.MOUSEBUTTONDOWN:
                     if event.button == 1:
-                        self.handle_click(event.pos)
-                        if not (self.persona_dropdown_open or self.voice_dropdown_open or self.mic_dropdown_open or self.output_dropdown_open):
+                        tool_click = self._handle_tool_click(event.pos)
+                        if not tool_click:
+                            self.handle_click(event.pos)
+                        if not tool_click and not (self.persona_dropdown_open or self.voice_dropdown_open or self.mic_dropdown_open or self.output_dropdown_open):
                             if self.input_rect.collidepoint(event.pos):
                                 self._active_text_target = "input"
                                 self._drag_target = "input"
@@ -2283,6 +2641,7 @@ class CharacterLLMApp:
             surface, pos = self._pil_to_pygame_surface(self.display_image, self.avatar_rect)
             self.screen.blit(surface, pos)
         self._draw_image_tile()
+        self._draw_tools()
         self._draw_response_pane()
 
         for rect in (self.persona_rect, self.voice_rect, self.mic_rect, self.output_rect, self.pitch_down_rect, self.pitch_rect, self.pitch_up_rect):

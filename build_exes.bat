@@ -23,13 +23,20 @@ if errorlevel 1 (
 )
 
 echo.
-echo --- Building Brigid.exe and ALPHA_ONE_PROXY.exe ---
-python build_exes.py
-if errorlevel 1 (
-    echo [ERROR] build_exes.py failed.
+echo --- Building Brigid.exe and ALPHA_ONE_PROXY.exe (logging to build_log.txt) ---
+python build_exes.py > build_log.txt 2>&1
+set BUILD_ERR=%errorlevel%
+type build_log.txt
+if %BUILD_ERR% neq 0 (
+    echo.
+    echo [ERROR] build_exes.py failed. Full log saved to build_log.txt
     pause
     exit /b 1
 )
+
+echo.
+echo [OK] Build finished. Review build_log.txt for any warnings/errors.
+pause
 
 echo.
 echo --- Launching ALPHA_ONE_PROXY.exe and Brigid.exe ---

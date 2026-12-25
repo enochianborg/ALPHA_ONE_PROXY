@@ -1,24 +1,29 @@
 """
 voice_discovery.py - Read-only Piper voice model discovery.
 
-Scans the read-only podderfy voices directory for matched Piper .onnx and
+Scans only the local piper-files directory for matched Piper .onnx and
 .onnx.json voice models and inspects their metadata (sample rate, speaker)
 without modifying anything.
-
-Read-only: never writes, creates, edits, or deletes anything inside the
-podderfy voices directory.
 """
 
 import os
+import sys
 import json
 
 
-VOICES_DIR = "C:\\Users\\enoch\\Desktop\\podderfy\\assets\\voices"
+def get_app_dir():
+    """Return the real folder containing Brigid.exe (or Brigid.py when not frozen)."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
 
 
-def discover_voices(voices_dir=VOICES_DIR):
+VOICES_DIR = os.path.join(get_app_dir(), "piper-files")
+
+
+def discover_voices(voices_dir=None):
     """
-    Scan a voices directory for Piper voice models.
+    Scan the piper-files directory for Piper voice models.
 
     Returns a list of dicts, one per matched voice, with keys:
       - name: voice name (e.g. 'ar_JO-kareem-low')
@@ -27,17 +32,18 @@ def discover_voices(voices_dir=VOICES_DIR):
       - sample_rate: sample rate from metadata (if available)
       - speaker: speaker name from metadata (if available)
     """
-    if not os.path.isdir(voices_dir):
-        print(f"  [voices] Voices dir not found: {voices_dir}")
+    target_dir = VOICES_DIR
+    if not os.path.isdir(target_dir):
+        print(f"  [voices] Voices dir not found: {target_dir}")
         return []
 
     voices = []
-    for f in sorted(os.listdir(voices_dir)):
+    for f in sorted(os.listdir(target_dir)):
         if not f.endswith(".onnx"):
             continue
         name = f[:-5]  # strip .onnx
-        onnx_path = os.path.join(voices_dir, f)
-        json_path = os.path.join(voices_dir, name + ".onnx.json")
+        onnx_path = os.path.join(target_dir, f)
+        json_path = os.path.join(target_dir, name + ".onnx.json")
 
         meta = {"sample_rate": None, "speaker": None}
         if os.path.exists(json_path):

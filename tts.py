@@ -7,17 +7,35 @@ PCM audio to the caller. Uses the piper.exe executable bundled in the venv.
 Read-only: never writes audio files to the read-only podderfy directory.
 """
 
+import os
+import sys
 import subprocess
 import numpy as np
 import sounddevice as sd
+
+
+def get_app_dir():
+    """Return the real folder containing Brigid.exe (or tts.py when not frozen)."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def find_piper_exe():
+    """Locate piper.exe in the local venv next to the app."""
+    app_dir = get_app_dir()
+    for venv_name in ("venv", ".venv"):
+        candidate = os.path.join(app_dir, venv_name, "Scripts", "piper.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return os.path.join(app_dir, "venv", "Scripts", "piper.exe")
 
 
 class TTS:
     def __init__(self, voice_model, output_device=5, sample_rate=16000):
         """
         Args:
-            voice_model: path to the .onnx voice model (e.g.
-                C:\\Users\\enoch\\Desktop\\podderfy\\assets\\voices\\voice.onnx).
+            voice_model: path to the .onnx voice model.
             output_device: index of the output device for playback.
             sample_rate: expected sample rate (default 16000 for Piper).
         """
@@ -35,11 +53,7 @@ class TTS:
         Returns:
             numpy array of int16 PCM audio (mono), or None on failure.
         """
-        import os
-        piper_exe = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "venv", "Scripts", "piper.exe"
-        )
-        piper_exe = os.path.abspath(piper_exe)
+        piper_exe = find_piper_exe()
 
         cmd = [
             piper_exe,
@@ -74,11 +88,7 @@ class TTS:
         Returns:
             tuple (numpy array of int16 PCM audio, duration_seconds), or None on failure.
         """
-        import os
-        piper_exe = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "venv", "Scripts", "piper.exe"
-        )
-        piper_exe = os.path.abspath(piper_exe)
+        piper_exe = find_piper_exe()
 
         cmd = [
             piper_exe,

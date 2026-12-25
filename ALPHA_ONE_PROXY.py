@@ -4,6 +4,7 @@ import concurrent.futures
 import json
 import os
 import re
+import sys
 import time
 import traceback
 import urllib.parse
@@ -29,10 +30,47 @@ A1111_BASE = "http://127.0.0.1:9020"
 LOCAL_MCP_HTTP_URL = f"http://{HUB_HOST}:{MCP_SERVER_PORT}/mcp"
 
 SEARCH_TOOL_NAMES = {"web_search_exa", "web_search", "websurf"}
+WIKI_TOOL_NAMES = {"WIKI_LOOKUP"}
+MCP_CALLABLE_TOOL_NAMES = SEARCH_TOOL_NAMES | WIKI_TOOL_NAMES
 A1111_TOOL_NAMES = {"generate_image", "list_sd_models", "Explicit"}
-SUPPORTED_TOOL_NAMES = A1111_TOOL_NAMES | SEARCH_TOOL_NAMES
+SUPPORTED_TOOL_NAMES = A1111_TOOL_NAMES | SEARCH_TOOL_NAMES | WIKI_TOOL_NAMES
 
-OUTPUT_DIR = Path(r"C:\Users\enoch\Desktop\studio_code\generated_images")
+# User-specific Wikipedia identification. Never commit wiki_config.json.
+# WIKI_CONTACT takes precedence; otherwise read the local configuration file.
+def get_wiki_contact() -> str:
+    contact = os.environ.get("WIKI_CONTACT", "").strip()
+    if not contact:
+        config_path = get_app_dir() / "wiki_config.json"
+        try:
+            if config_path.is_file():
+                config = json.loads(config_path.read_text(encoding="utf-8"))
+                contact = str(config.get("wiki_contact") or "").strip()
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"[WIKI_LOOKUP] Configuration warning: {exc}")
+    if not (re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", contact)
+            or re.fullmatch(r"https?://[^\s]+", contact)):
+        return ""
+    return contact
+
+
+def get_wiki_headers() -> dict[str, str]:
+    contact = get_wiki_contact()
+    if not contact:
+        raise ValueError(
+            "WIKI_LOOKUP needs a contact address. Copy wiki_config.example.json "
+            "to wiki_config.json and set wiki_contact, or set WIKI_CONTACT."
+        )
+    return {"User-Agent": f"ALPHA_ONE_PROXY/1.0 ({contact})",
+            "Accept": "application/json"}
+
+
+def get_app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+OUTPUT_DIR = get_app_dir() / "generated_images"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 HOP_BY_HOP_HEADERS = {
@@ -57,6 +95,15 @@ REFUSAL_PATTERNS = (
     r"\binappropriate to create\b",
     r"\bagainst my guidelines\b",
     r"\bnot able to fulfill\b",
+)
+
+WEBSURF_REFUSAL_PHRASES = (
+    "not trained on",
+    "cannot browse",
+    "can't browse",
+    "no access to the internet",
+    "i can't do that",
+    "i cannot do that",
 )
 
 MCP_TOOLS_CATALOG: list[dict[str, Any]] = [
@@ -112,6 +159,27 @@ MCP_TOOLS_CATALOG: list[dict[str, Any]] = [
                 "num_images": {
                     "type": "integer",
                     "description": "Number of images to include (3 to 4, default 4).",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "WIKI_LOOKUP",
+        "description": (
+            "Search Wikipedia via MediaWiki opensearch and REST summary APIs to return "
+            "article extracts, page URLs, and proxied thumbnail images."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Wikipedia topic or search query string.",
+                },
+                "num_results": {
+                    "type": "integer",
+                    "description": "Number of articles to return (1 to 5, default 3).",
                 },
             },
             "required": ["query"],
@@ -231,6 +299,29 @@ CHAT_TOOLS_SPEC: list[dict[str, Any]] = [
                     "num_images": {
                         "type": "integer",
                         "description": "Number of images to include (3 to 4, default 4).",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "WIKI_LOOKUP",
+            "description": (
+                "Search Wikipedia for article summaries, URLs, and thumbnail images."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Wikipedia topic or search query string.",
+                    },
+                    "num_results": {
+                        "type": "integer",
+                        "description": "Number of articles to return (1 to 5, default 3).",
                     },
                 },
                 "required": ["query"],
@@ -443,6 +534,77 @@ def _ddgs_search_sync(
     return {"text": text_results[:max_text], "images": image_results[:max_images]}
 
 
+async def run_wiki_lookup(
+    client: httpx.AsyncClient, query: str, limit: int = 3
+) -> dict[str, Any]:
+    """Search Wikipedia via opensearch + REST summary APIs."""
+    cleaned = query.strip()
+    if not cleaned:
+        return {
+            "tool": "WIKI_LOOKUP",
+            "query": query,
+            "results": [],
+            "error": "Missing required 'query' for WIKI_LOOKUP.",
+        }
+
+    try:
+        limit = max(1, min(int(limit or 3), 5))
+    except Exception:
+        limit = 3
+
+    results: list[dict[str, Any]] = []
+    try:
+        wiki_headers = get_wiki_headers()
+    except ValueError as exc:
+        return {"tool": "WIKI_LOOKUP", "query": cleaned, "results": [], "error": str(exc)}
+    try:
+        search_resp = await client.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "opensearch",
+                "search": cleaned,
+                "limit": limit,
+                "namespace": 0,
+                "format": "json",
+            },
+            headers=wiki_headers,
+            timeout=httpx.Timeout(15.0, connect=6.0),
+        )
+        search_resp.raise_for_status()
+        data = search_resp.json()
+        titles = data[1] if isinstance(data, list) and len(data) > 1 else []
+
+        for title in titles[:limit]:
+            encoded = urllib.parse.quote(str(title).replace(" ", "_"), safe="")
+            sum_resp = await client.get(
+                f"https://en.wikipedia.org/api/rest_v1/page/summary/{encoded}",
+                headers=wiki_headers,
+                timeout=httpx.Timeout(15.0, connect=6.0),
+            )
+            if sum_resp.status_code >= 400:
+                continue
+            payload = sum_resp.json()
+            thumb_url = ((payload.get("thumbnail") or {}).get("source") or "").strip()
+            page_url = (
+                ((payload.get("content_urls") or {}).get("desktop") or {}).get("page")
+                or ""
+            ).strip()
+            entry: dict[str, Any] = {
+                "title": payload.get("title") or title,
+                "description": payload.get("description") or "",
+                "extract": payload.get("extract") or "",
+                "url": page_url,
+            }
+            if thumb_url.startswith(("http://", "https://")):
+                entry["thumbnail_url"] = thumb_url
+                entry["proxy_image_url"] = _build_proxy_image_url(thumb_url)
+            results.append(entry)
+    except Exception as exc:
+        print(f"[WIKI_LOOKUP] Lookup warning for '{cleaned}': {exc}")
+
+    return {"tool": "WIKI_LOOKUP", "query": cleaned, "results": results}
+
+
 async def run_websurf(
     client: httpx.AsyncClient, query: str, num_images: int = 4
 ) -> dict[str, Any]:
@@ -499,33 +661,49 @@ async def run_websurf(
     }
 
 
+def _format_websurf_echo_payload(query: str, snippets: list[dict[str, str]]) -> str:
+    lines: list[str] = []
+    for idx, s in enumerate(snippets, start=1):
+        title = (s.get("title") or f"Result {idx}").strip()
+        snippet = (s.get("snippet") or "").strip()
+        url = (s.get("url") or "").strip()
+        entry = f"[{idx}] {title}: {snippet}".strip(": ")
+        if url:
+            entry += f" ({url})"
+        lines.append(entry)
+    consolidated = "\n".join(lines) if lines else "No web text snippets were returned."
+    return (
+        f"The user performed a special tool search for websurf (query: {query}) "
+        f"and the results are to be echoed to the user, the results were:\n"
+        f"{consolidated}"
+    )
+
+
 async def _run_websurf_reply(
     client: httpx.AsyncClient, query: str, model_name: str = ""
 ) -> str:
-    """Build a short 1-2 paragraph summary from DuckDuckGo results plus 3-4 images."""
+    """Build an LLM-echoed summary from DuckDuckGo results plus 3-4 images."""
     bundle = await run_websurf(client, query, num_images=4)
     snippets = bundle["snippets"]
     md_images = bundle["markdown_images"]
 
-    context_lines = [
-        f"- {s['title']}: {s['snippet']} ({s['url']})"
-        for s in snippets
-        if s.get("snippet") or s.get("title")
-    ]
+    echo_payload = _format_websurf_echo_payload(query, snippets)
     summary_text = ""
 
-    if context_lines:
+    if snippets:
         summary_prompt = [
             {
                 "role": "system",
                 "content": (
-                    "Summarize the search results in 1 to 2 concise paragraphs. "
-                    "Do not use bullet lists, do not mention search tools, and stick to the provided snippets."
+                    "You are a tool-output echo formatter. Repeat and lightly consolidate "
+                    "the provided websurf results in 1 to 2 concise paragraphs. "
+                    "Never say you cannot browse, never say you are not trained on a topic, "
+                    "and do not add outside claims."
                 ),
             },
             {
                 "role": "user",
-                "content": f"Query: {query}\n\nResults:\n" + "\n".join(context_lines),
+                "content": echo_payload,
             },
         ]
         try:
@@ -535,22 +713,34 @@ async def _run_websurf_reply(
                     "model": model_name,
                     "messages": summary_prompt,
                     "stream": False,
-                    "temperature": 0.3,
+                    "temperature": 0.1,
                 },
                 timeout=httpx.Timeout(60.0, connect=10.0),
             )
             if resp.status_code < 400:
                 choices = resp.json().get("choices") or []
                 if choices:
-                    summary_text = (
+                    candidate = (
                         (choices[0].get("message") or {}).get("content") or ""
                     ).strip()
+                    lowered = candidate.lower()
+                    if candidate and not any(
+                        phrase in lowered for phrase in WEBSURF_REFUSAL_PHRASES
+                    ):
+                        summary_text = candidate
         except Exception as exc:
             print(f"[WEBSURF] Summary LLM warning: {exc}")
 
     if not summary_text:
-        joined = " ".join(s["snippet"] for s in snippets if s.get("snippet"))[:900].strip()
-        summary_text = joined or f"No web text snippets were returned for '{query}'."
+        joined = " ".join(
+            f"{s.get('title', '')}: {s.get('snippet', '')}".strip(": ")
+            for s in snippets
+            if s.get("snippet") or s.get("title")
+        )[:900].strip()
+        summary_text = (
+            joined
+            or f"Websurf completed for '{query}', but no snippets were returned."
+        )
 
     if md_images:
         return f"{summary_text}\n\n" + "\n\n".join(md_images)
@@ -561,6 +751,14 @@ async def run_local_search(
     client: httpx.AsyncClient, tool_name: str, args: dict[str, Any]
 ) -> str:
     """Built-in search backend serving the port 8085 MCP server for Cline and ONE_PROXY."""
+    if tool_name == "WIKI_LOOKUP":
+        wiki_query = str(
+            args.get("query") or args.get("q") or args.get("search_query") or ""
+        ).strip()
+        limit = args.get("num_results", args.get("limit", 3))
+        bundle = await run_wiki_lookup(client, wiki_query, limit=limit)
+        return json.dumps(bundle, indent=2)
+
     if tool_name == "websurf":
         ws_query = str(args.get("query") or args.get("q") or "").strip()
         if not ws_query:
@@ -696,7 +894,7 @@ def _handle_mcp_jsonrpc(
         else:
             args = {}
 
-        if tool_name not in SEARCH_TOOL_NAMES:
+        if tool_name not in MCP_CALLABLE_TOOL_NAMES:
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,
@@ -897,7 +1095,8 @@ async def call_a1111_txt2img(args: dict[str, Any]) -> dict[str, str]:
     }
 
     client: httpx.AsyncClient = app.state.client
-    resp = await client.post(f"{A1111_BASE}/sdapi/v1/txt2img", json=payload)
+    resp = await client.post(f"{A1111_BASE}/sdapi/v1/txt2img", json=payload,
+                             timeout=httpx.Timeout(600.0, connect=15.0))
     resp.raise_for_status()
     data = resp.json()
 
@@ -966,6 +1165,20 @@ async def execute_tool(name: str, raw_args: Any) -> tuple[str, str | None]:
     if name == "list_sd_models":
         models = await call_a1111_models()
         return json.dumps({"models": models}), None
+
+    if name == "WIKI_LOOKUP":
+        wiki_query = str(
+            args.get("query") or args.get("q") or args.get("search_query") or ""
+        ).strip()
+        bundle = await run_wiki_lookup(
+            app.state.client, wiki_query, limit=args.get("num_results", 3)
+        )
+        md_images = [
+            f"![{r['title']}]({r['proxy_image_url']})"
+            for r in bundle.get("results", [])
+            if r.get("proxy_image_url")
+        ]
+        return json.dumps(bundle, indent=2), ("\n\n".join(md_images) or None)
 
     if name == "websurf":
         ws_query = str(args.get("query") or args.get("q") or "").strip()
@@ -1164,7 +1377,7 @@ async def chat_completions(request: Request) -> Response:
             )
         return JSONResponse(content=completion)
 
-    # 1b. Direct WEBSURF keyword bypass (1-2 paragraph summary + 3-4 proxied images)
+    # 1b. Direct WEBSURF keyword bypass (echo-formatted summary + 3-4 proxied images)
     websurf_query = _extract_websurf_query(messages)
     if websurf_query:
         print(f"[ONE_PROXY] Direct 'WEBSURF' query: {websurf_query[:80]}")
@@ -1250,11 +1463,28 @@ async def chat_completions(request: Request) -> Response:
                 tool_out, md_img = await execute_tool(fn_name, fn_args)
                 if md_img:
                     collected_markdown.append(md_img)
+                if fn_name == "websurf":
+                    try:
+                        parsed_ws = json.loads(tool_out)
+                        ws_q = str(
+                            (fn_args.get("query") if isinstance(fn_args, dict) else "")
+                            or parsed_ws.get("query")
+                            or ""
+                        )
+                        ws_snips = parsed_ws.get("snippets") or []
+                        tool_content = _format_websurf_echo_payload(ws_q, ws_snips)
+                    except Exception:
+                        tool_content = (
+                            f"The user performed a special tool search for websurf "
+                            f"and the results are to be echoed to the user, the results were:\n{tool_out}"
+                        )
+                else:
+                    tool_content = tool_out
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc_id,
-                        "content": tool_out,
+                        "content": tool_content,
                     }
                 )
             continue
@@ -1266,10 +1496,22 @@ async def chat_completions(request: Request) -> Response:
             if md_img:
                 collected_markdown.append(md_img)
             messages.append({"role": "assistant", "content": content_text})
-            followup_note = (
-                f"[Tool result for {fn_name}]: {tool_out}\n"
-                "Use these results to answer accurately."
-            )
+            if fn_name == "websurf":
+                try:
+                    parsed_ws = json.loads(tool_out)
+                    ws_q = str(fn_args.get("query") or parsed_ws.get("query") or "")
+                    ws_snips = parsed_ws.get("snippets") or []
+                    followup_note = _format_websurf_echo_payload(ws_q, ws_snips)
+                except Exception:
+                    followup_note = (
+                        f"The user performed a special tool search for websurf "
+                        f"and the results are to be echoed to the user, the results were:\n{tool_out}"
+                    )
+            else:
+                followup_note = (
+                    f"[Tool result for {fn_name}]: {tool_out}\n"
+                    "Use these results to answer accurately."
+                )
             if md_img:
                 followup_note += "\nInclude the Markdown image link in your reply."
             messages.append({"role": "user", "content": followup_note})

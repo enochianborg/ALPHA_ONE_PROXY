@@ -17,6 +17,10 @@ Usage:
 """
 
 import ctypes
+from ctypes import wintypes
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
 
 
 class ClipboardError(RuntimeError):
@@ -42,12 +46,7 @@ class Clipboard:
         if self._backend is not None:
             return self._backend
         try:
-            windll = ctypes.windll.user32
-            cf_text = 1
-            empty = ctypes.windll.kernel32.EmptyClipboard()
-            if not empty:
-                raise RuntimeError("EmptyClipboard failed")
-            self._backend = _WindowsClipboard(windll, cf_text)
+            self._backend = _WindowsClipboard()
         except Exception:
             self._backend = None
         if self._backend is None:
@@ -79,36 +78,76 @@ class Clipboard:
 
 
 class _WindowsClipboard:
-    """Windows native clipboard backed by ctypes."""
+    """Windows native clipboard backed by ctypes (CF_UNICODETEXT + GlobalAlloc)."""
 
-    def __init__(self, windll, cf_text):
-        self._windll = windll
-        self._cf_text = cf_text
+    def __init__(self):
+        self._user32 = ctypes.windll.user32
+        self._kernel32 = ctypes.windll.kernel32
+
+        self._user32.OpenClipboard.argtypes = [wintypes.HWND]
+        self._user32.OpenClipboard.restype = wintypes.BOOL
+        self._user32.CloseClipboard.argtypes = []
+        self._user32.CloseClipboard.restype = wintypes.BOOL
+        self._user32.EmptyClipboard.argtypes = []
+        self._user32.EmptyClipboard.restype = wintypes.BOOL
+        self._user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        self._user32.SetClipboardData.restype = wintypes.HANDLE
+        self._user32.GetClipboardData.argtypes = [wintypes.UINT]
+        self._user32.GetClipboardData.restype = wintypes.HANDLE
+
+        self._kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        self._kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+        self._kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        self._kernel32.GlobalLock.restype = wintypes.LPVOID
+        self._kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        self._kernel32.GlobalUnlock.restype = wintypes.BOOL
+        self._kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+        self._kernel32.GlobalFree.restype = wintypes.HGLOBAL
 
     def copy(self, text):
-        if not self._windll.OpenClipboard(0):
-            raise RuntimeError("OpenClipboard failed")
+        text = "" if text is None else str(text)
+        encoded = (text + "\x00").encode("utf-16-le")
+
+        if not self._user32.OpenClipboard(None):
+            raise ClipboardError("OpenClipboard failed")
         try:
-            self._windll.EmptyClipboard()
-            cb = ctypes.c_wchar_p(text)
-            handle = self._windll.SetClipboardData(self._cf_text, cb)
-            if not handle:
-                raise RuntimeError("SetClipboardData failed")
+            if not self._user32.EmptyClipboard():
+                raise ClipboardError("EmptyClipboard failed")
+            h_mem = self._kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+            if not h_mem:
+                raise ClipboardError("GlobalAlloc failed")
+            ptr = self._kernel32.GlobalLock(h_mem)
+            if not ptr:
+                self._kernel32.GlobalFree(h_mem)
+                raise ClipboardError("GlobalLock failed")
+            try:
+                ctypes.memmove(ptr, encoded, len(encoded))
+            finally:
+                self._kernel32.GlobalUnlock(h_mem)
+
+            if not self._user32.SetClipboardData(CF_UNICODETEXT, h_mem):
+                self._kernel32.GlobalFree(h_mem)
+                raise ClipboardError("SetClipboardData failed")
         finally:
-            self._windll.CloseClipboard()
+            self._user32.CloseClipboard()
         return True
 
     def paste(self):
-        if not self._windll.OpenClipboard(0):
+        if not self._user32.OpenClipboard(None):
             return ""
         try:
-            handle = self._windll.GetClipboardData(self._cf_text)
-            if not handle:
+            h_mem = self._user32.GetClipboardData(CF_UNICODETEXT)
+            if not h_mem:
                 return ""
-            data = ctypes.widechar_from_handle(handle)
-            return data
+            ptr = self._kernel32.GlobalLock(h_mem)
+            if not ptr:
+                return ""
+            try:
+                return ctypes.wstring_at(ptr)
+            finally:
+                self._kernel32.GlobalUnlock(h_mem)
         finally:
-            self._windll.CloseClipboard()
+            self._user32.CloseClipboard()
 
 
 class _PyperclipBackend:
@@ -117,6 +156,7 @@ class _PyperclipBackend:
     def copy(self, text):
         import pyperclip  # type: ignore
 
+        text = "" if text is None else str(text)
         pyperclip.copy(text)
         return True
 

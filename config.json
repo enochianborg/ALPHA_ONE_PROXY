@@ -1,0 +1,13 @@
+{
+    "audio": {
+        "selected_mic_index": 1,
+        "selected_output_index": 5,
+        "voice_pitch_semitones": {
+            "en_US-amy-medium": 1.0
+        }
+    },
+    "visual": {
+        "selected_persona": "Brigid-Modern-Goddess",
+        "selected_voice": "en_US-amy-low"
+    }
+}
